@@ -1,8 +1,8 @@
 name: Linux VM Session (OpenCode)
 
-# Blank Ubuntu session that comes up already usable for OpenCode:
-# Cloudflare WARP proxy on 127.0.0.1:40000, OpenCode installed and routed through it.
+# Blank Ubuntu server with OpenCode v2 installed and verified on PATH.
 # Access: ssh -i ~/.ssh/cloud-builder runner@<tailnet-ip>
+# Secrets: TAILSCALE_AUTHKEY, SSH_PUBKEY, ALLOWED_ACTORS
 
 on:
   workflow_dispatch:
@@ -88,7 +88,10 @@ jobs:
           sudo nohup tailscaled --state=/var/lib/tailscale/tailscaled.state > /tmp/tailscaled.log 2>&1 &
           sleep 6
           HOSTNAME="linux-builder-${{ github.run_id }}"
-          sudo tailscale up --authkey="$TS_AUTHKEY" --hostname="$HOSTNAME" --accept-dns=false
+          if ! sudo tailscale up --authkey="$TS_AUTHKEY" --hostname="$HOSTNAME" --accept-dns=false; then
+            echo ">>> default tun mode failed, retrying in userspace networking mode"
+            sudo tailscale up --authkey="$TS_AUTHKEY" --hostname="$HOSTNAME" --accept-dns=false --tun=userspace-networking
+          fi
           for i in $(seq 1 30); do
             ip=$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)
             [ -n "$ip" ] && break
@@ -135,26 +138,25 @@ jobs:
             echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf > /dev/null
           fi
 
-      - name: Bootstrap OpenCode + WARP
+      - name: Bootstrap OpenCode
         run: |
           set -uo pipefail
-          # Fetch the bootstrap from this repo's branch, falling back to inline.
-          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/.github/scripts/oc-bootstrap.sh" -o /tmp/oc-bootstrap.sh \
-            || echo "::warning::could not fetch bootstrap script"
-          if [ -s /tmp/oc-bootstrap.sh ]; then
-            bash /tmp/oc-bootstrap.sh
-          fi
-          grep -E 'RESULT:|final egress' /tmp/oc-bootstrap.log || true
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/oc-bootstrap.sh" -o /tmp/oc-bootstrap.sh \
+            || { echo "::error::could not fetch bootstrap script"; exit 1; }
+          tr -d '\r' < /tmp/oc-bootstrap.sh > /tmp/oc-bootstrap.unix.sh
+          mv /tmp/oc-bootstrap.unix.sh /tmp/oc-bootstrap.sh
+          bash /tmp/oc-bootstrap.sh
+          grep -E 'RESULT:|verify rc=' /tmp/oc-bootstrap.log || true
 
       - name: Print connection info
         run: |
           echo ""
           echo "======================================================="
-          echo "  LINUX SESSION READY (OpenCode + WARP)"
+          echo "  LINUX SESSION READY (OpenCode)"
           echo "======================================================="
           echo "  Host:  runner@${{ steps.tailscale.outputs.ip }}"
           echo "  ssh -i ~/.ssh/cloud-builder runner@${{ steps.tailscale.outputs.ip }}"
-          echo "  opencode is on PATH and already goes through WARP."
+          echo "  opencode is installed and verified on PATH."
           echo "  Session limit: ${{ inputs.session_hours }}h"
           echo "======================================================="
 

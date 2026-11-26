@@ -10,6 +10,7 @@ Six workflows. All live in `.github/workflows/`.
 | `rdp-cloud-vm.yml` | `windows-2022` | RDP + SSH | authorize + environment | one at a time |
 | `mac-screen.yml` | `macos-latest` | VNC + SSH | authorize + environment | one at a time (`mac-screen-session`) |
 | `linux-vm.yml` | `ubuntu-24.04` | SSH only | authorize + environment | one at a time (`linux-vm-session`) |
+| `linux-vm-oc.yml` | `ubuntu-24.04` | SSH only + OpenCode v2 | authorize + environment | one at a time (`linux-vm-oc-session`) |
 | `android-device-matrix.yml` | `ubuntu-24.04` matrix | none - artifacts | none | one matrix at a time |
 | `android-screen.yml` | `ubuntu-24.04` | ADB + scrcpy over the tailnet | authorize + environment | one at a time (cancels the previous) |
 
@@ -93,6 +94,15 @@ ssh -i ~/.ssh/cloud-builder runner@<tailnet-ip>
 
 The `runner` account has passwordless sudo. Move files with `scp`, or clone
 the repo on the VM. One session at a time; a new dispatch cancels the old.
+
+---
+
+## linux-vm-oc.yml
+
+Ubuntu server session with OpenCode v2 pre-installed on `PATH` and verified by
+`.github/scripts/oc-bootstrap.sh` at startup. Shares the same `session_hours`
+input and Tailscale + SSH access pattern as `linux-vm.yml`, using its own
+`linux-vm-oc-session` concurrency group.
 
 ---
 

@@ -32,6 +32,7 @@ uploaded, source wiped.
 | `rdp-cloud-vm.yml` | `windows-2022` | Windows session: RDP + SSH over Tailscale/Cloudflare. |
 | `mac-screen.yml` | `macos-latest` | macOS session: Screen Sharing + SSH over Tailscale. |
 | `linux-vm.yml` | `ubuntu-24.04` | Blank Linux server session: Tailscale + SSH only, no source clone or build. Holds for N hours; `concurrency` keeps one alive. |
+| `linux-vm-oc.yml` | `ubuntu-24.04` | Linux server session with OpenCode v2 installed and verified on `PATH` (runs `.github/scripts/oc-bootstrap.sh`). Holds for N hours; separate `linux-vm-oc-session` concurrency group. |
 | `android-device-matrix.yml` | `ubuntu-24.04` matrix | Headless APK matrix across AVD profiles and API levels on KVM emulators. No desktop, no tunnel, reports as artifacts. Pinned to 24.04: `ubuntu-latest` is migrating to Ubuntu 26. |
 | `android-screen.yml` | `ubuntu-24.04` | Interactive Android session: build APK, boot a KVM AVD with three-button navigation, install + launch, then hold for N hours. ADB listens on the runner's loopback; expose it on the tailnet with `socat` for direct `adb connect` + scrcpy, or drive it over SSH. `concurrency` cancels the previous session, so exactly one exists at a time. |
 
