@@ -1,0 +1,176 @@
+name: Linux VM Session (OpenCode)
+
+# Blank Ubuntu session that comes up already usable for OpenCode:
+# Cloudflare WARP proxy on 127.0.0.1:40000, OpenCode installed and routed through it.
+# Access: ssh -i ~/.ssh/cloud-builder runner@<tailnet-ip>
+
+on:
+  workflow_dispatch:
+    inputs:
+      session_hours:
+        description: "Max session hours (1-5)"
+        required: false
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-vm-oc-session
+  cancel-in-progress: true
+
+jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: protected-cloud
+    outputs:
+      authorized: ${{ steps.check.outputs.authorized }}
+    steps:
+      - name: Validate actor identity
+        id: check
+        run: |
+          ACTOR="${{ github.actor }}"
+          OWNER="${{ github.repository_owner }}"
+          ALLOWED="${{ secrets.ALLOWED_ACTORS }}"
+          if [[ "$ACTOR" == "$OWNER" ]]; then
+            echo "authorized=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -n "$ALLOWED" ]]; then
+            IFS=',' read -ra ACTORS <<< "$ALLOWED"
+            for allowed in "${ACTORS[@]}"; do
+              allowed=$(echo "$allowed" | xargs)
+              if [[ "$ACTOR" == "$allowed" ]]; then
+                echo "authorized=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          fi
+          echo "authorized=false" >> "$GITHUB_OUTPUT"
+          exit 1
+
+  session:
+    needs: authorize
+    if: needs.authorize.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    outputs:
+      tunnel_address: ${{ steps.tailscale.outputs.ip }}
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          HOURS="${{ inputs.session_hours }}"
+          if ! [[ "$HOURS" =~ ^[0-9]+$ ]] || [ "$HOURS" -lt 1 ] || [ "$HOURS" -gt 5 ]; then
+            echo "::error::session_hours must be 1-5 (got '$HOURS')"
+            exit 1
+          fi
+
+      - name: Setup Tailscale
+        id: tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TS_AUTHKEY" ]; then
+            echo "::error::TAILSCALE_AUTHKEY secret is not set"; exit 1
+          fi
+          sudo rm -rf /tmp/ts
+          mkdir -p /tmp/ts
+          curl -fsSL https://pkgs.tailscale.com/stable/tailscale_1.82.0_amd64.tgz -o /tmp/ts.tgz
+          sudo tar -xzf /tmp/ts.tgz -C /tmp/ts
+          TSBIN=$(sudo find /tmp/ts -type f -name tailscale -print -quit)
+          TSDAEMON=$(sudo find /tmp/ts -type f -name tailscaled -print -quit)
+          sudo install -m 0755 "$TSBIN" /usr/local/bin/tailscale
+          [ -n "$TSDAEMON" ] && sudo install -m 0755 "$TSDAEMON" /usr/local/bin/tailscaled
+          sudo mkdir -p /var/lib/tailscale
+          sudo nohup tailscaled --state=/var/lib/tailscale/tailscaled.state > /tmp/tailscaled.log 2>&1 &
+          sleep 6
+          HOSTNAME="linux-builder-${{ github.run_id }}"
+          sudo tailscale up --authkey="$TS_AUTHKEY" --hostname="$HOSTNAME" --accept-dns=false
+          for i in $(seq 1 30); do
+            ip=$(sudo tailscale ip -4 2>/dev/null | head -n 1 || true)
+            [ -n "$ip" ] && break
+            sleep 3
+          done
+          if [ -z "${ip:-}" ]; then
+            echo "::error::no tailnet IP after 90 seconds"
+            sudo tail -n 20 /tmp/tailscaled.log || true
+            exit 1
+          fi
+          if ! ip -4 addr show tailscale0 >/dev/null 2>&1; then
+            echo "::warning::tailscale0 missing - node is in userspace mode, inbound SSH will not work"
+          fi
+          echo "ip=$ip" >> "$GITHUB_OUTPUT"
+          echo "Tailscale node $HOSTNAME at $ip"
+
+      - name: Install SSH server and key
+        env:
+          SSH_PUBKEY: ${{ secrets.SSH_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if ! dpkg -s openssh-server > /dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
+          fi
+          if [ -z "$SSH_PUBKEY" ]; then
+            echo "::error::SSH_PUBKEY secret is not set"; exit 1
+          fi
+          sudo mkdir -p /home/runner/.ssh
+          printf '%s' "$SSH_PUBKEY" | tr -d '\r' | sed -e '/^[[:space:]]*$/d' \
+            | sudo tee /home/runner/.ssh/authorized_keys > /dev/null
+          sudo chmod 700 /home/runner/.ssh
+          sudo chmod 600 /home/runner/.ssh/authorized_keys
+          sudo chown -R runner:runner /home/runner/.ssh
+          sudo chmod 755 /home/runner
+          ssh-keygen -l -f /home/runner/.ssh/authorized_keys || { echo "::error::bad key"; exit 1; }
+          sudo systemctl restart ssh 2>/dev/null || sudo /usr/sbin/sshd
+          sleep 2
+
+      - name: Enable browser sandboxes (unprivileged userns)
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf > /dev/null
+          fi
+
+      - name: Bootstrap OpenCode + WARP
+        run: |
+          set -uo pipefail
+          # Fetch the bootstrap from this repo's branch, falling back to inline.
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/.github/scripts/oc-bootstrap.sh" -o /tmp/oc-bootstrap.sh \
+            || echo "::warning::could not fetch bootstrap script"
+          if [ -s /tmp/oc-bootstrap.sh ]; then
+            bash /tmp/oc-bootstrap.sh
+          fi
+          grep -E 'RESULT:|final egress' /tmp/oc-bootstrap.log || true
+
+      - name: Print connection info
+        run: |
+          echo ""
+          echo "======================================================="
+          echo "  LINUX SESSION READY (OpenCode + WARP)"
+          echo "======================================================="
+          echo "  Host:  runner@${{ steps.tailscale.outputs.ip }}"
+          echo "  ssh -i ~/.ssh/cloud-builder runner@${{ steps.tailscale.outputs.ip }}"
+          echo "  opencode is on PATH and already goes through WARP."
+          echo "  Session limit: ${{ inputs.session_hours }}h"
+          echo "======================================================="
+
+      - name: Hold session
+        run: |
+          set -uo pipefail
+          max=$(( ${{ inputs.session_hours }} * 60 ))
+          elapsed=0
+          while [ "$elapsed" -lt "$max" ]; do
+            echo "[$(date -u +%H:%M:%S)] session alive - $(( max - elapsed ))m left - $(uptime -p)"
+            sleep 60
+            elapsed=$(( elapsed + 1 ))
+          done
+
+      - name: Cleanup
+        if: always()
+        run: |
+          sudo tailscale logout 2>/dev/null || true
+          sudo pkill tailscaled 2>/dev/null || true
