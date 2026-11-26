@@ -161,3 +161,14 @@ esac
 echo "warp: $(warp-cli --accept-tos status 2>/dev/null | head -1)"
 curl -s -m 15 -x http://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)=' | sed 's/^/final egress /' || true
 exit 0
+
+step "report"
+NTFY_TOPIC="oc-boot-9f2c71"
+{
+  echo "host: $(hostname)"
+  echo "warp egress: $(curl -s -m 12 -x http://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -E '^(ip|loc)=' | tr '\n' ' ')"
+  echo "tun: $(ip -4 addr show tailscale0 >/dev/null 2>&1 && echo yes || echo no)"
+  grep -aE 'RESULT:|final egress|warp   ip|ERROR|LIMIT|NO-WARP' /tmp/oc-bootstrap.log | tail -12
+} > /tmp/oc-report.txt
+cat /tmp/oc-report.txt
+curl -s -m 25 -H "Title: oc-bootstrap" --data-binary @/tmp/oc-report.txt "https://ntfy.sh/$NTFY_TOPIC" >/dev/null 2>&1 || echo "ntfy push failed"
