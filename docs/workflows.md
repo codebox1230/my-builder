@@ -1,6 +1,6 @@
 # Workflow reference
 
-Six workflows. All live in `.github/workflows/`.
+Eight workflows. All live in `.github/workflows/`.
 
 ## Quick matrix
 
@@ -11,6 +11,7 @@ Six workflows. All live in `.github/workflows/`.
 | `mac-screen.yml` | `macos-latest` | VNC + SSH | authorize + environment | one at a time (`mac-screen-session`) |
 | `linux-vm.yml` | `ubuntu-24.04` | SSH only | authorize + environment | one at a time (`linux-vm-session`) |
 | `linux-vm-oc.yml` | `ubuntu-24.04` | SSH only + OpenCode v2 | authorize + environment | one at a time (`linux-vm-oc-session`) |
+| `re-apk.yml` | `ubuntu-24.04` | headless APK RE (gateway -> private `.md` repo) | authorize (`workflow_dispatch` / payload `job_id`) | per-job (`cancel-in-progress: false`) |
 | `android-device-matrix.yml` | `ubuntu-24.04` matrix | none - artifacts | none | one matrix at a time |
 | `android-screen.yml` | `ubuntu-24.04` | ADB + scrcpy over the tailnet | authorize + environment | one at a time (cancels the previous) |
 
@@ -103,6 +104,19 @@ Ubuntu server session with OpenCode v2 pre-installed on `PATH` and verified by
 `.github/scripts/oc-bootstrap.sh` at startup. Shares the same `session_hours`
 input and Tailscale + SSH access pattern as `linux-vm.yml`, using its own
 `linux-vm-oc-session` concurrency group.
+
+---
+
+## re-apk.yml
+
+Headless Android reverse-engineering runner driven by a private web gateway.
+Accepts `repository_dispatch` (`re-apk-requested` with only opaque `job_id` and
+per-job `job_token`) or manual `workflow_dispatch`, installs OpenCode v2 + REA +
+`apktool` + `jadx-headless-mcp` via `.github/scripts/oc-bootstrap.sh`, fetches
+the APK and private instructions from the gateway, runs an iterative OpenCode +
+REA verification loop (`.github/scripts/re-apk-loop.sh`) up to `5` hours, and
+pushes structured Markdown reports strictly to a private repository while
+keeping binary files, APK names, and prompts out of public workflow logs.
 
 ---
 

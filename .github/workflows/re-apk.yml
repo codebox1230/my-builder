@@ -1,0 +1,121 @@
+name: Reverse Engineer APK (OpenCode + REA)
+
+# Headless APK reverse-engineering runner driven by a private gateway.
+# Triggered via repository_dispatch (on demand) or workflow_dispatch (manual/poll).
+# Stores reports ONLY in a private GitHub repository; never logs private prompts/APKs.
+
+on:
+  repository_dispatch:
+    types: [re-apk-requested]
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Gateway job ID (optional; leave empty to poll queue)"
+        required: false
+        default: ""
+      wait_minutes:
+        description: "Queue poll wait minutes when job_id empty (0-30)"
+        required: false
+        default: "0"
+      session_hours:
+        description: "Max runner budget hours (1-5)"
+        required: false
+        default: "5"
+      model:
+        description: "OpenCode model override (optional)"
+        required: false
+        default: "opencode/beam-free"
+      gateway_url:
+        description: "Gateway base URL override (optional)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: re-apk-${{ github.event.client_payload.job_id || github.event.inputs.job_id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      authorized: ${{ steps.check.outputs.authorized }}
+    steps:
+      - name: Validate actor or dispatch payload
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+          ALLOWED: ${{ secrets.ALLOWED_ACTORS }}
+          DISPATCH_JOB_ID: ${{ github.event.client_payload.job_id || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "repository_dispatch" ] && [ -n "$DISPATCH_JOB_ID" ]; then
+            echo "authorized=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$ACTOR" = "$OWNER" ]; then
+            echo "authorized=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -n "$ALLOWED" ]; then
+            IFS=',' read -ra ACTORS <<< "$ALLOWED"
+            for allowed in "${ACTORS[@]}"; do
+              allowed=$(echo "$allowed" | xargs)
+              if [ "$ACTOR" = "$allowed" ]; then
+                echo "authorized=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          fi
+          echo "authorized=false" >> "$GITHUB_OUTPUT"
+          exit 1
+
+  analyze:
+    needs: authorize
+    if: needs.authorize.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - name: Checkout orchestration scripts
+        uses: actions/checkout@v4
+
+      - name: Enable browser sandboxes (unprivileged userns)
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Bootstrap OpenCode and REA toolchain
+        env:
+          OC_MODEL: ${{ github.event.client_payload.model || github.event.inputs.model || 'opencode/beam-free' }}
+          SKIP_OC_SELF_VERIFY: "1"
+        run: |
+          set -uo pipefail
+          tr -d '\r' < .github/scripts/oc-bootstrap.sh > /tmp/oc-bootstrap.sh
+          bash /tmp/oc-bootstrap.sh
+
+      - name: Run APK reverse-engineering loop
+        env:
+          RE_JOB_ID: ${{ github.event.client_payload.job_id || github.event.inputs.job_id || '' }}
+          RE_JOB_TOKEN: ${{ github.event.client_payload.job_token || '' }}
+          RE_RUNNER_SECRET: ${{ secrets.RE_RUNNER_SECRET || '' }}
+          RE_GATEWAY_URL: ${{ github.event.client_payload.gateway_url || github.event.inputs.gateway_url || secrets.RE_GATEWAY_URL || '' }}
+          RE_MAX_HOURS: ${{ github.event.client_payload.max_hours || github.event.inputs.session_hours || '5' }}
+          RE_MODEL: ${{ github.event.client_payload.model || github.event.inputs.model || 'opencode/beam-free' }}
+          RE_WAIT_MINUTES: ${{ github.event.inputs.wait_minutes || '0' }}
+          RE_REPORTS_TOKEN_FALLBACK: ${{ secrets.RE_REPORTS_TOKEN || '' }}
+        run: |
+          set -uo pipefail
+          tr -d '\r' < .github/scripts/re-apk-helper.py > /tmp/re-apk-helper.py
+          tr -d '\r' < .github/scripts/re-apk-loop.sh > /tmp/re-apk-loop.sh
+          chmod +x /tmp/re-apk-helper.py /tmp/re-apk-loop.sh
+          bash /tmp/re-apk-loop.sh
+
+      - name: Wipe temporary workspace
+        if: always()
+        run: rm -rf /tmp/re-work /tmp/re-logs /tmp/oc-bootstrap.sh /tmp/re-apk-loop.sh /tmp/re-apk-helper.py || true

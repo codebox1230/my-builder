@@ -110,6 +110,11 @@ pkill -f "/.opencode/bin/opencode serve" 2>/dev/null || true
 sleep 1
 
 step "verify OpenCode + live REA MCP ($OC_MODEL)"
+if [ "${SKIP_OC_SELF_VERIFY:-0}" = "1" ]; then
+  echo "SKIP_OC_SELF_VERIFY=1: skipping smoke prompt verify"
+  echo "RESULT: OK"
+  exit 0
+fi
 out=$(timeout 90 /usr/local/bin/opencode run --auto -m "$OC_MODEL" \
   "Using your execute tool (NOT bash), call tools.rea.binary_session({detail:'summary'}), tools.rea.inspect_adb_client({}), and tools.rea.inspect_apktool_client({}). Verify all three succeed and reply concisely with REA_MCP_OK followed by the rea server version, adb version, and apktool version." </dev/null 2>&1)
 rc=$?

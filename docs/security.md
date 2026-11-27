@@ -66,6 +66,9 @@ you add yourself as a reviewer, this layer is inert. Add reviewers at
 | `VNC_PASSWORD` | session | 8 chars (protocol limit) | correct |
 | `RDP_PASSWORD` | session | strong, unique | correct |
 | `ALLOWED_ACTORS` | list of usernames | not a secret | correct |
+| `RE_GATEWAY_URL` | optional gateway base URL | HTTPS URL | optional for `re-apk.yml` manual runs |
+| `RE_RUNNER_SECRET` | gateway queue/runner auth | random bearer secret | required only for polling queue without dispatch payload |
+| `RE_REPORTS_TOKEN` | private RE docs repo | GitHub App 1h token (`repository_creation: write`, `contents: write`) minted by gateway preferred | optional fallback PAT |
 
 The broad OAuth token currently in `PRIVATE_REPO_TOKEN` has `repo` +
 `workflow` scopes across the whole account. It is encrypted and private, but
