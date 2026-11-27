@@ -90,7 +90,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
-      - name: Bootstrap OpenCode and REA toolchain
+      - name: Bootstrap OpenCode and JADX CLI toolchain
         env:
           OC_MODEL: ${{ github.event.client_payload.model || github.event.inputs.model || 'opencode/beam-free' }}
           SKIP_OC_SELF_VERIFY: "1"

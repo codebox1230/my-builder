@@ -111,12 +111,12 @@ input and Tailscale + SSH access pattern as `linux-vm.yml`, using its own
 
 Headless Android reverse-engineering runner driven by a private web gateway.
 Accepts `repository_dispatch` (`re-apk-requested` with only opaque `job_id` and
-per-job `job_token`) or manual `workflow_dispatch`, installs OpenCode v2 + REA +
-`apktool` + `jadx-headless-mcp` via `.github/scripts/oc-bootstrap.sh`, fetches
-the APK and private instructions from the gateway, runs an iterative OpenCode +
-REA verification loop (`.github/scripts/re-apk-loop.sh`) up to `5` hours, and
-pushes structured Markdown reports strictly to a private repository while
-keeping binary files, APK names, and prompts out of public workflow logs.
+per-job `job_token`) or manual `workflow_dispatch`, installs plain OpenCode v2 +
+`jadx` CLI + `apktool` + Android RE utilities via `.github/scripts/oc-bootstrap.sh`,
+fetches the APK and private instructions from the gateway, runs an iterative
+OpenCode subagent verification loop (`.github/scripts/re-apk-loop.sh`) up to `5`
+hours, and pushes structured Markdown reports strictly to a private repository
+while keeping binary files, APK names, and prompts out of public workflow logs.
 
 ---
 

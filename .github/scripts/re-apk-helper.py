@@ -109,17 +109,63 @@ def sanitize_slug(value, fallback="app"):
     return (cleaned or fallback)[:80]
 
 
+def _recover_truncated_zip(in_p, out_p):
+    """Salvage intact local ZIP entries when a downloaded APK lacks its trailing EOCD."""
+    import struct
+    data = in_p.read_bytes()
+    if data[:4] != b"PK\x03\x04":
+        raise RuntimeError(f"Not a ZIP/APK archive: {in_p.name}")
+    repaired_path = out_p / f"{in_p.stem}.recovered.apk"
+    pos = 0
+    kept = 0
+    nz = len(data.rstrip(b"\x00"))
+    with zipfile.ZipFile(repaired_path, "w") as out_zf:
+        while pos + 30 <= nz and data[pos:pos + 4] == b"PK\x03\x04":
+            ver, flags, comp, mtime, mdate, crc, csize, usize, nlen, elen = struct.unpack("<HHHHHIIIHH", data[pos + 4:pos + 30])
+            name = data[pos + 30:pos + 30 + nlen].decode("utf-8", errors="replace")
+            data_start = pos + 30 + nlen + elen
+            nxt = data_start + csize
+            if (flags & 0x08) and csize == 0:
+                break
+            if nxt > nz:
+                break
+            raw_entry = data[data_start:nxt]
+            try:
+                if comp == 0:
+                    payload = raw_entry
+                elif comp == 8:
+                    import zlib
+                    payload = zlib.decompress(raw_entry, -zlib.MAX_WBITS)
+                else:
+                    payload = None
+                if payload is not None and not name.endswith("/"):
+                    out_zf.writestr(name, payload, compress_type=zipfile.ZIP_DEFLATED)
+                    kept += 1
+            except Exception:
+                pass
+            pos = nxt
+    if kept == 0:
+        raise RuntimeError(f"Could not recover any ZIP entries from {in_p.name}")
+    return str(repaired_path)
+
+
 def unpack_input(input_path, unpack_dir):
-    """Handle single .apk or split archive (.apks, .xapk, .apkm, .zip); return primary APK path."""
+    """Handle single .apk (with truncated-ZIP recovery) or split archive (.apks, .xapk, .apkm, .zip)."""
     in_p = pathlib.Path(input_path)
     out_p = pathlib.Path(unpack_dir)
     out_p.mkdir(parents=True, exist_ok=True)
     ext = in_p.suffix.lower()
     if ext == ".apk":
-        dest = out_p / in_p.name
-        if dest != in_p:
-            shutil.copy2(in_p, dest)
-        return str(dest), [str(dest)]
+        try:
+            with zipfile.ZipFile(in_p, "r") as zf:
+                zf.namelist()
+            dest = out_p / in_p.name
+            if dest != in_p:
+                shutil.copy2(in_p, dest)
+            return str(dest), [str(dest)]
+        except zipfile.BadZipFile:
+            recovered = _recover_truncated_zip(in_p, out_p)
+            return recovered, [recovered]
 
     apks_dir = out_p / "splits"
     apks_dir.mkdir(parents=True, exist_ok=True)

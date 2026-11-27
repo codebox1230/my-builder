@@ -1,6 +1,6 @@
 name: Linux VM Session (OpenCode)
 
-# Blank Ubuntu server with OpenCode v2, REA (rea-agents), and Android RE tools installed and verified.
+# Blank Ubuntu server with plain OpenCode v2, JADX CLI, Apktool, and Android RE tools installed and verified.
 # Access: ssh -i ~/.ssh/cloud-builder runner@<tailnet-ip>
 # Secrets: TAILSCALE_AUTHKEY, SSH_PUBKEY, ALLOWED_ACTORS
 
@@ -156,7 +156,7 @@ jobs:
           echo "======================================================="
           echo "  Host:  runner@${{ steps.tailscale.outputs.ip }}"
           echo "  ssh -i ~/.ssh/cloud-builder runner@${{ steps.tailscale.outputs.ip }}"
-          echo "  opencode + REA + Android RE tools are installed and verified."
+          echo "  opencode + jadx + apktool + RE tools are installed and verified."
           echo "  Session limit: ${{ inputs.session_hours }}h"
           echo "======================================================="
 

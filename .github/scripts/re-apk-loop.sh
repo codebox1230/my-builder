@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # re-apk-loop.sh - Headless Android APK reverse-engineering orchestrator for GitHub Actions.
-# Runs OpenCode v2 + REA against an uploaded APK from the gateway, pushes structured
-# Markdown documentation incrementally into a private GitHub repository, and wipes workspace.
+# Runs plain OpenCode v2 with subagents + JADX CLI + Apktool + binutils against an
+# uploaded APK from the gateway and pushes structured Markdown documentation incrementally
+# into a private GitHub repository.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,7 +10,7 @@ HELPER="python3 ${SCRIPT_DIR}/re-apk-helper.py"
 WORK="/tmp/re-work"
 LOGS="/tmp/re-logs"
 rm -rf "$WORK" "$LOGS"
-mkdir -p "$WORK/input" "$WORK/unpacked" "$WORK/facts" "$WORK/apktool_out" "$LOGS"
+mkdir -p "$WORK/input" "$WORK/unpacked" "$WORK/facts" "$WORK/apktool_out" "$WORK/jadx_src" "$LOGS"
 
 for var in RE_JOB_TOKEN RE_GATEWAY_URL RE_RUNNER_SECRET RE_REPORTS_TOKEN_FALLBACK; do
   val="${!var:-}"
@@ -22,6 +23,7 @@ if [ -f /etc/profile.d/oc-opencode.sh ]; then
   # shellcheck disable=SC1091
   source /etc/profile.d/oc-opencode.sh
 fi
+export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:--Xmx10g}"
 
 START_TS=$(date +%s)
 RUN_ID="${GITHUB_RUN_ID:-local}"
@@ -82,7 +84,9 @@ heartbeat_daemon() {
 report_status() {
   local st="$1" ph="$2" msg="$3" extra_flag="${4:-}" err="${5:-}"
   set_phase "$ph"
-  [ -z "$GATEWAY_URL" ] || [ -z "$AUTH_TOKEN" ] || [ -z "$JOB_ID" ] && return 0
+  if [ -z "$GATEWAY_URL" ] || [ -z "$AUTH_TOKEN" ] || [ -z "$JOB_ID" ]; then
+    return 0
+  fi
   $HELPER status \
     --gateway-url "$GATEWAY_URL" \
     --token "$AUTH_TOKEN" \
@@ -259,19 +263,14 @@ APK_DOWNLOAD="$WORK/input/$IN_FILENAME"
 ACTUAL_SHA=$($HELPER download-apk --gateway-url "$GATEWAY_URL" --token "$AUTH_TOKEN" --job-id "$JOB_ID" --out-file "$APK_DOWNLOAD")
 report_status "running" "apk_fetched" "APK verified on runner" "--apk-verified"
 
-# 3. Unpack split/single APK & run deterministic pre-extraction into facts/
-report_status "running" "pre_extracting" "Unpacking APK and running REA + Apktool static pre-extraction"
+# 3. Unpack split/single APK & decompile cleanly with apktool + jadx CLI
+report_status "running" "pre_extracting" "Unpacking APK and decompiling with apktool + jadx CLI"
 UNPACK_JSON=$($HELPER unpack --input "$APK_DOWNLOAD" --out-dir "$WORK/unpacked")
 PRIMARY_APK=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["primary"])' "$UNPACK_JSON")
 
-rea inspect-android-package "$PRIMARY_APK" --json > "$WORK/facts/android_package.json" </dev/null 2>"$LOGS/rea_pkg.err" || true
-rea inspect-apk-signature "$PRIMARY_APK" --json > "$WORK/facts/signature.json" </dev/null 2>/dev/null || true
-rea identify-flutter-build "$PRIMARY_APK" --json > "$WORK/facts/flutter.json" </dev/null 2>/dev/null || true
-rea audit-release-exposure "$PRIMARY_APK" --json > "$WORK/facts/exposure.json" </dev/null 2>/dev/null || true
-rea inspect-android-jni-bindings "$PRIMARY_APK" --json > "$WORK/facts/jni.json" </dev/null 2>/dev/null || true
 apktool d -f "$PRIMARY_APK" -o "$WORK/apktool_out" </dev/null >"$LOGS/apktool.log" 2>&1 || true
+jadx --deobf -j 4 -d "$WORK/jadx_src" "$PRIMARY_APK" </dev/null >"$LOGS/jadx.log" 2>&1 || true
 
-# Native ELF inventory across all unpacked APKs
 python3 - <<'PY' "$UNPACK_JSON" "$WORK/unpacked/native" "$WORK/facts/native_libs.txt"
 import json, pathlib, subprocess, sys, zipfile
 u = json.loads(sys.argv[1])
@@ -292,7 +291,7 @@ for apk in u.get("apks", []):
 pathlib.Path(sys.argv[3]).write_text("\n".join(lines), encoding="utf-8")
 PY
 
-IDENT_JSON=$($HELPER identity --pkg-json "$WORK/facts/android_package.json" --apktool-dir "$WORK/apktool_out" --sha256 "$ACTUAL_SHA")
+IDENT_JSON=$($HELPER identity --pkg-json "" --apktool-dir "$WORK/apktool_out" --sha256 "$ACTUAL_SHA")
 PKG_NAME=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["package"])' "$IDENT_JSON")
 VER_SLUG=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["version_slug"])' "$IDENT_JSON")
 
@@ -323,6 +322,7 @@ if [ ! -f "$WORK/out-repo/.gitignore" ]; then
 *.jar
 *.zip
 apktool_out/
+jadx_src/
 EOF
 fi
 
@@ -336,30 +336,28 @@ mkdir -p "$REPORT_ABS_DIR"
 BRANCH=$(git -C "$WORK/out-repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 PATH_URL="${REPO_URL}/tree/${BRANCH}/${REPORT_REL_DIR}"
 
-# 5. Build OpenCode RE prompt + run iterative goal-completion loop
+# 5. Build plain OpenCode RE prompt + run iterative subagent-delegated loop
 cat <<EOF > "$WORK/task-prompt.md"
-You are an automated Android reverse-engineering agent running OpenCode + REA (rea-agents) on Linux.
-Analyze the target APK thoroughly using ONLY observed tool output (REA MCP JADX/Apktool/ELF tools and shell inspection).
+You are an autonomous Android reverse-engineering agent running plain OpenCode on Linux.
+Analyze the target APK thoroughly using decompiled source, decoded manifests, and ELF inspection.
 
-Target Artifacts:
+Target Workspace Paths:
 - Primary APK: ${PRIMARY_APK}
-- All unpacked APKs directory: ${WORK}/unpacked
-- Pre-extracted static facts directory (read these first!): ${WORK}/facts
-- Decoded Apktool output (AndroidManifest.xml, res/, smali): ${WORK}/apktool_out
-- Extracted native .so files (if any): ${WORK}/unpacked/native
+- Unpacked APKs: ${WORK}/unpacked
+- JADX decompiled Java sources: ${WORK}/jadx_src
+- Apktool decoded manifest/res/smali: ${WORK}/apktool_out
+- Native .so inventory & extracted binaries: ${WORK}/facts/native_libs.txt and ${WORK}/unpacked/native
 
-Output Requirements:
-- Write well-structured, comprehensive Markdown documentation ONLY inside:
-  ${REPORT_ABS_DIR}
-- NEVER copy binaries (.apk, .dex, .so, .jar) into ${WORK}/out-repo.
-- Always create and keep updated:
-  1. ${REPORT_ABS_DIR}/README.md (executive summary, app identity, framework, index of generated files)
-  2. ${REPORT_ABS_DIR}/PROGRESS.md (checklist of completed sections and open items)
-  3. Clean topical .md documents covering every part requested in the User Instructions below.
-- Ground every claim in exact observed class names, method signatures, manifest lines, URLs, or REA Evidence fields.
-- ONLY once all sections in the User Instructions and README.md + PROGRESS.md are complete with no TODO stubs left, write:
-  ${WORK}/re_done.json
-  with contents: {"complete": true}
+CRITICAL INSTRUCTIONS (Follow carefully):
+1. DEPLOY DIFFERENT SUBAGENTS FOR DIFFERENT WORK so analysis is fast and deep (for example: one subagent for stack/languages/architecture, one for manifest/IPC/components, one for networking/APIs/auth, one for vulnerabilities & security flaws, one for native .so libraries & embedded assets).
+2. TELL EVERY SUBAGENT to write important findings, file/class/method references, and insights INCREMENTALLY directly into its assigned .md file inside ${REPORT_ABS_DIR} AS SOON AS IT DISCOVERS THEM (never wait until the end to write).
+3. Write comprehensive, well-structured Markdown documentation ONLY inside ${REPORT_ABS_DIR}. Never copy binaries (.apk, .dex, .so, .jar) into ${WORK}/out-repo.
+4. Always maintain:
+   - ${REPORT_ABS_DIR}/README.md (executive overview, languages/stack table, key findings, links to all .md files)
+   - ${REPORT_ABS_DIR}/PROGRESS.md (checklist of completed sections and open items)
+5. When ALL sections and user instructions are complete with no TODO stubs left, write:
+   ${WORK}/re_done.json
+   with contents: {"complete": true}
 
 User Instructions:
 $(cat "$WORK/prompt.md")
@@ -377,16 +375,16 @@ for pass in $(seq 1 "$MAX_PASSES"); do
   if [ "$elapsed_min" -ge "$TIME_BUDGET_MIN" ]; then
     echo "Approaching time budget (${elapsed_min}m >= ${TIME_BUDGET_MIN}m); pushing partial checkpoint."
     JOB_FINAL_STATUS="partial"
-    report_status "partial" "time_budget_reached" "Reached time budget at pass ${pass}; partial reports saved to private repo."
+    report_status "partial" "time_budget_reached" "Reached time budget at pass ${pass}; partial reports saved."
     exit 0
   fi
 
-  report_status "running" "analyzing_pass_${pass}" "Running OpenCode + REA pass ${pass}"
+  report_status "running" "analyzing_pass_${pass}" "Running plain OpenCode subagent pass ${pass}"
   if [ "$pass" -eq 1 ]; then
-    PASS_PROMPT="Follow the instructions in ${WORK}/task-prompt.md completely. Inspect ${WORK}/facts first, then use REA MCP tools and ${WORK}/apktool_out to write comprehensive Markdown files under ${REPORT_ABS_DIR}. Write ${MARKER_PATH} when everything is complete."
+    PASS_PROMPT="Follow ${WORK}/task-prompt.md. Deploy multiple specialized subagents in parallel across domains, instruct every subagent to keep writing important insights directly into comprehensive .md files inside ${REPORT_ABS_DIR} as it finds them, and write ${MARKER_PATH} once everything is complete."
   else
     GOAL_REASON=$($HELPER check-goal --report-dir "$REPORT_ABS_DIR" --marker "$MARKER_PATH" 2>&1 || true)
-    PASS_PROMPT="Continue the reverse-engineering task in ${REPORT_ABS_DIR}. Remaining status check: ${GOAL_REASON}. Read ${REPORT_ABS_DIR}/PROGRESS.md and ${WORK}/task-prompt.md, finish every incomplete section cleanly, update PROGRESS.md, and write ${MARKER_PATH} ({\"complete\": true}) when complete."
+    PASS_PROMPT="Continue the reverse-engineering task in ${REPORT_ABS_DIR}. Remaining status check: ${GOAL_REASON}. Read ${REPORT_ABS_DIR}/PROGRESS.md and ${WORK}/task-prompt.md, deploy subagents for remaining gaps so findings are written incrementally into the .md files, and write ${MARKER_PATH} ({\"complete\": true}) when done."
   fi
 
   pass_ok=0
@@ -406,7 +404,6 @@ for pass in $(seq 1 "$MAX_PASSES"); do
       sleep 10
       continue
     fi
-    # Non-rate-limit exit; retry cleanly without --continue if session errored
     SESSION_FLAG=""
     sleep 5
   done
