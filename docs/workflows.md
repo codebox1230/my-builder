@@ -100,9 +100,15 @@ the repo on the VM. One session at a time; a new dispatch cancels the old.
 
 ## linux-vm-oc.yml
 
-Ubuntu server session with OpenCode v2 pre-installed on `PATH` and verified by
-`.github/scripts/oc-bootstrap.sh` at startup. Shares the same `session_hours`
-input and Tailscale + SSH access pattern as `linux-vm.yml`, using its own
+Ubuntu 24.04 server session with plain OpenCode v2, Android RE CLI tools
+(`jadx`, `apktool`, `adb`, `ripgrep`, `binutils`), Cloudflare WARP proxy
+fallback rotator (`oc-runner-relay`, `oc-runner-unlimit`, `oc-runner-watch`),
+and a `/tmp/re-job`-scoped `opencode serve` (`127.0.0.1:4097`) verified with
+`opencode/deepseek-v4.1-flash-free` at startup by `.github/scripts/oc-bootstrap.sh`.
+Supports optional `runner` label and `session_hours` inputs, prefers
+`TAILSCALE_AUTHKEY_OR` when set (falling back to `TAILSCALE_AUTHKEY`), and
+optionally maintains a restricted reverse SSH tunnel (`OR_TUNNEL_KEY` ->
+`OR_TUNNEL_HOST`, forwarding loopback ports `22022` and `24097`) inside its own
 `linux-vm-oc-session` concurrency group.
 
 ---

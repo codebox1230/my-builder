@@ -1,8 +1,10 @@
 name: Linux VM Session (OpenCode)
 
-# Blank Ubuntu server with plain OpenCode v2, JADX CLI, Apktool, and Android RE tools installed and verified.
-# Access: ssh -i ~/.ssh/cloud-builder runner@<tailnet-ip>
-# Secrets: TAILSCALE_AUTHKEY, SSH_PUBKEY, ALLOWED_ACTORS
+# Ubuntu 24.04 runner with plain OpenCode v2, Android RE CLI tools (JADX, Apktool, ADB),
+# Cloudflare WARP proxy auto-rotator, scoped opencode serve (:4097), and dual connectivity:
+#   - TAILSCALE_AUTHKEY_OR (pratikdhage108@) or fallback TAILSCALE_AUTHKEY
+#   - Optional restricted reverse SSH tunnel (OR_TUNNEL_KEY -> OR_TUNNEL_HOST ports 22022 & 24097)
+# Secrets: TAILSCALE_AUTHKEY, SSH_PUBKEY, ALLOWED_ACTORS (+ optional TAILSCALE_AUTHKEY_OR, OR_TUNNEL_KEY, OR_TUNNEL_HOST)
 
 on:
   workflow_dispatch:
@@ -11,6 +13,10 @@ on:
         description: "Max session hours (1-5)"
         required: false
         default: "2"
+      runner:
+        description: "GitHub-hosted Linux runner label"
+        required: false
+        default: "ubuntu-24.04"
 
 permissions:
   contents: read
@@ -53,7 +59,7 @@ jobs:
   session:
     needs: authorize
     if: needs.authorize.outputs.authorized == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 330
     outputs:
       tunnel_address: ${{ steps.tailscale.outputs.ip }}
@@ -70,11 +76,18 @@ jobs:
       - name: Setup Tailscale
         id: tailscale
         env:
-          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
+          TS_AUTHKEY_OR: ${{ secrets.TAILSCALE_AUTHKEY_OR }}
+          TS_AUTHKEY_DEF: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
           set -euo pipefail
+          TS_AUTHKEY="${TS_AUTHKEY_OR:-$TS_AUTHKEY_DEF}"
           if [ -z "$TS_AUTHKEY" ]; then
-            echo "::error::TAILSCALE_AUTHKEY secret is not set"; exit 1
+            echo "::error::Neither TAILSCALE_AUTHKEY_OR nor TAILSCALE_AUTHKEY secret is set"; exit 1
+          fi
+          if [ -n "$TS_AUTHKEY_OR" ]; then
+            echo "Using TAILSCALE_AUTHKEY_OR"
+          else
+            echo "Using default TAILSCALE_AUTHKEY (Oracle reverse tunnel remains available if OR_TUNNEL_KEY is set)"
           fi
           sudo rm -rf /tmp/ts
           mkdir -p /tmp/ts
@@ -138,25 +151,75 @@ jobs:
             echo "kernel.apparmor_restrict_unprivileged_userns=0" | sudo tee /etc/sysctl.d/99-userns.conf > /dev/null
           fi
 
-      - name: Bootstrap OpenCode
+      - name: Bootstrap OpenCode and WARP rotator
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           set -uo pipefail
-          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/oc-bootstrap.sh" -o /tmp/oc-bootstrap.sh \
-            || { echo "::error::could not fetch bootstrap script"; exit 1; }
-          tr -d '\r' < /tmp/oc-bootstrap.sh > /tmp/oc-bootstrap.unix.sh
-          mv /tmp/oc-bootstrap.unix.sh /tmp/oc-bootstrap.sh
-          bash /tmp/oc-bootstrap.sh
+          mkdir -p /tmp/oc-scripts
+          for f in oc-bootstrap.sh oc-runner-relay.py oc-runner-probe.py oc-runner-unlimit.sh oc-runner-watch.py; do
+            curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/$f" \
+              | tr -d '\r' > "/tmp/oc-scripts/$f" \
+              || { echo "::error::could not fetch $f"; exit 1; }
+          done
+          chmod +x /tmp/oc-scripts/oc-bootstrap.sh
+          bash /tmp/oc-scripts/oc-bootstrap.sh
+          mkdir -p /tmp/oc-egress
+          printf '%s\n' "${{ github.run_id }}" > /tmp/oc-egress/run_id
           grep -E 'RESULT:|verify rc=' /tmp/oc-bootstrap.log || true
+
+      - name: Connect reverse SSH tunnel to Oracle (if configured)
+        env:
+          OR_TUNNEL_KEY: ${{ secrets.OR_TUNNEL_KEY }}
+          OR_TUNNEL_HOST: ${{ secrets.OR_TUNNEL_HOST }}
+        run: |
+          set -uo pipefail
+          if [ -z "${OR_TUNNEL_KEY:-}" ] || [ -z "${OR_TUNNEL_HOST:-}" ]; then
+            echo "OR_TUNNEL_KEY / OR_TUNNEL_HOST not set; skipping reverse tunnel"
+            exit 0
+          fi
+          printf '%s\n' "$OR_TUNNEL_KEY" | tr -d '\r' > /tmp/or_tunnel.key
+          chmod 600 /tmp/or_tunnel.key
+          touch /tmp/keep_or_tunnel
+          cat <<'EOF' > /tmp/or-tunnel-loop.sh
+          #!/usr/bin/env bash
+          host="$1"
+          while [ -f /tmp/keep_or_tunnel ]; do
+            ssh -N -T \
+              -o BatchMode=yes \
+              -o ExitOnForwardFailure=yes \
+              -o ServerAliveInterval=30 \
+              -o ServerAliveCountMax=3 \
+              -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null \
+              -i /tmp/or_tunnel.key \
+              -R 127.0.0.1:22022:127.0.0.1:22 \
+              -R 127.0.0.1:24097:127.0.0.1:4097 \
+              "$host" >> /tmp/or-tunnel.log 2>&1 || true
+            [ -f /tmp/keep_or_tunnel ] && sleep 5
+          done
+          EOF
+          chmod 700 /tmp/or-tunnel-loop.sh
+          setsid nohup /tmp/or-tunnel-loop.sh "$OR_TUNNEL_HOST" </dev/null >/dev/null 2>&1 &
+          sleep 4
+          if pgrep -f 'ssh -N -T.*22022' >/dev/null 2>&1; then
+            echo "Reverse tunnel active -> ${OR_TUNNEL_HOST} (22022->22, 24097->4097)"
+          else
+            echo "::warning::reverse tunnel process did not stay up; tailing log"
+            tail -n 20 /tmp/or-tunnel.log 2>/dev/null || true
+          fi
 
       - name: Print connection info
         run: |
           echo ""
           echo "======================================================="
-          echo "  LINUX SESSION READY (OpenCode)"
+          echo "  LINUX SESSION READY (OpenCode + WARP Rotator)"
           echo "======================================================="
           echo "  Host:  runner@${{ steps.tailscale.outputs.ip }}"
           echo "  ssh -i ~/.ssh/cloud-builder runner@${{ steps.tailscale.outputs.ip }}"
-          echo "  opencode + jadx + apktool + RE tools are installed and verified."
+          echo "  OpenCode Serve: http://127.0.0.1:4097 (tunneled to 24097 if OR_TUNNEL_HOST set)"
+          echo "  Model verified: opencode/deepseek-v4.1-flash-free (backup: opencode/beam-free)"
           echo "  Session limit: ${{ inputs.session_hours }}h"
           echo "======================================================="
 
@@ -174,5 +237,11 @@ jobs:
       - name: Cleanup
         if: always()
         run: |
+          rm -f /tmp/keep_or_tunnel /tmp/or_tunnel.key
+          pkill -f or-tunnel-loop.sh 2>/dev/null || true
+          pkill -f 'ssh -N -T.*22022' 2>/dev/null || true
+          sudo pkill -f /usr/local/bin/oc-runner-watch 2>/dev/null || true
+          sudo pkill -f /usr/local/bin/oc-runner-relay 2>/dev/null || true
+          pkill -f 'opencode serve' 2>/dev/null || true
           sudo tailscale logout 2>/dev/null || true
           sudo pkill tailscaled 2>/dev/null || true

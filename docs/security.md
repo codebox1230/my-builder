@@ -62,6 +62,9 @@ you add yourself as a reviewer, this layer is inert. Add reviewers at
 |---|---|---|---|
 | `PRIVATE_REPO_TOKEN` | private repo, Contents:Read | fine-grained PAT, repo-scoped | **temporary broad OAuth token - replace** |
 | `TAILSCALE_AUTHKEY` | tailnet | reusable + ephemeral, short expiry | reusable + ephemeral |
+| `TAILSCALE_AUTHKEY_OR` | optional secondary tailnet (`linux-vm-oc.yml`) | reusable + ephemeral | optional |
+| `OR_TUNNEL_KEY` | restricted outbound SSH `-R` key (`22022`/`24097` only) | ed25519 key with `command="/bin/false",restrict` on receiver | port-forward only |
+| `OR_TUNNEL_HOST` | reverse tunnel target (`user@host`) | non-secret destination | configured |
 | `SSH_PUBKEY` | public key | not a secret | correct |
 | `VNC_PASSWORD` | session | 8 chars (protocol limit) | correct |
 | `RDP_PASSWORD` | session | strong, unique | correct |
