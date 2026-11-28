@@ -196,6 +196,20 @@ done
 
 SERVE_PW=$(cat /tmp/oc-egress/serve.pw)
 cd /tmp/re-job
+cat <<'OCJSON' > /tmp/re-job/opencode.json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": {
+    "*": "allow",
+    "read": "allow",
+    "edit": "allow",
+    "bash": "allow",
+    "external_directory": "allow",
+    "doom_loop": "allow",
+    "question": "deny"
+  }
+}
+OCJSON
 OPENCODE_SERVER_PASSWORD="$SERVE_PW" \
   setsid nohup /usr/local/bin/opencode serve --hostname 127.0.0.1 --port 4097 \
   </dev/null >/tmp/re-job/oc-serve.log 2>&1 &
