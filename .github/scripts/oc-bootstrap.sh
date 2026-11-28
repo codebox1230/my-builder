@@ -33,7 +33,7 @@ if [ ! -x "$OC_BIN" ] || ! "$OC_BIN" --version 2>/dev/null | grep -qE '^opencode
 fi
 "$OC_BIN" --version 2>&1 | head -1
 
-step "Android RE CLI tools (jadx, apktool, adb, ripgrep, zip, binutils)"
+step "Android & binary RE CLI tools (jadx, apktool, radare2, hermes-dec, pefile, capstone, upx, 7z)"
 if [ -x /usr/local/lib/android/sdk/platform-tools/adb ]; then
   sudo ln -sf /usr/local/lib/android/sdk/platform-tools/adb /usr/local/bin/adb
 fi
@@ -43,12 +43,30 @@ command -v zip >/dev/null 2>&1 || MISSING_PKGS+=(zip)
 command -v unzip >/dev/null 2>&1 || MISSING_PKGS+=(unzip)
 command -v rg >/dev/null 2>&1 || MISSING_PKGS+=(ripgrep)
 command -v readelf >/dev/null 2>&1 || MISSING_PKGS+=(binutils)
+dpkg -s binutils-multiarch >/dev/null 2>&1 || MISSING_PKGS+=(binutils-multiarch)
 command -v file >/dev/null 2>&1 || MISSING_PKGS+=(file)
 command -v sqlite3 >/dev/null 2>&1 || MISSING_PKGS+=(sqlite3)
 command -v gpg >/dev/null 2>&1 || MISSING_PKGS+=(gnupg)
+command -v jq >/dev/null 2>&1 || MISSING_PKGS+=(jq)
+command -v r2 >/dev/null 2>&1 || MISSING_PKGS+=(radare2)
+command -v upx >/dev/null 2>&1 || MISSING_PKGS+=(upx-ucl)
+command -v 7z >/dev/null 2>&1 || MISSING_PKGS+=(p7zip-full)
+python3 -c 'import pefile, capstone, magic' >/dev/null 2>&1 || MISSING_PKGS+=(python3-pefile python3-capstone python3-magic python3-venv)
 if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
   sudo apt-get update -qq
   sudo apt-get install -y -qq "${MISSING_PKGS[@]}" </dev/null
+fi
+
+if [ ! -x /usr/local/bin/hbc-decompiler ]; then
+  (
+    sudo python3 -m venv /opt/re-venv
+    sudo /opt/re-venv/bin/pip install -q --no-input hermes-dec
+    for bin_name in hbc-decompiler hbc-disassembler hbc-file-parser; do
+      if [ -x "/opt/re-venv/bin/$bin_name" ]; then
+        sudo ln -sf "/opt/re-venv/bin/$bin_name" "/usr/local/bin/$bin_name"
+      fi
+    done
+  ) || echo "WARN: hermes-dec venv install failed (non-fatal)"
 fi
 
 if [ ! -x /usr/local/bin/jadx ]; then
@@ -196,6 +214,9 @@ jadx --version 2>&1 | head -n 3 || true
 apktool --version 2>&1 | head -n 1 || true
 rg --version 2>&1 | head -n 1 || true
 adb version 2>&1 | head -n 2 || true
+r2 -v 2>&1 | head -n 1 || true
+upx -V 2>&1 | head -n 1 || true
+command -v hbc-decompiler || true
 warp-cli --version 2>&1 | head -n 1 || true
 
 step "verify plain OpenCode ($OC_MODEL) with WARP fallback"
